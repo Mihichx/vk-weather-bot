@@ -1,5 +1,6 @@
 .env
-.venv
+.venv/
 .cache.sqlite
-__pycache__
-logs
+__pycache__/
+logs/
+data/

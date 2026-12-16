@@ -12,6 +12,7 @@ URL = "https://api.open-meteo.com/v1/forecast"
 
 
 def get_weather(lat: float = 56.85024, lon: float = 53.25191) -> str:
+    """Получение погоды"""
     params = {
         "latitude": lat,
         "longitude": lon,
@@ -35,6 +36,7 @@ def get_weather(lat: float = 56.85024, lon: float = 53.25191) -> str:
     except Exception:  # noqa: BLE001
         logger.exception("Ошибка при запросе погоды к Open-Meteo")
         return "Не удалось получить погоду, попробуйте позже."
+
 
 if __name__ == "__main__":
     print(get_weather())

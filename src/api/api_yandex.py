@@ -32,6 +32,7 @@ def _save_cache(cache_data: dict[str, str]) -> None:
 
 
 def get_weather(lat: float = 56.85024, lon: float = 53.25191) -> str:
+    """Получение погоды"""
     current_hour_key = datetime.now().strftime("%Y-%m-%d %H")
     cache_key = f"{lat}_{lon}_{current_hour_key}"
 
@@ -74,9 +75,7 @@ def get_weather(lat: float = 56.85024, lon: float = 53.25191) -> str:
         temp = now["temperature"]
         feels_like = now["feelsLike"]
 
-        result = (
-            f"Температура сейчас: {temp}°C (ощущается как {feels_like}°C)"
-        )
+        result = f"Температура сейчас: {temp}°C (ощущается как {feels_like}°C)"
 
         # Сохраняем только актуальный час (старые записи перезаписываются, чтобы файл не рос)
         _save_cache({cache_key: result})
