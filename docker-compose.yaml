@@ -1,0 +1,15 @@
+services:
+  bot:
+    image: vk-weather-bot:latest
+    container_name: vk-weather-bot
+    restart: unless-stopped
+
+    env_file:
+      - /mnt/storage/projects/vk-weather-bot/.env
+
+    environment:
+      - TZ=Europe/Samara
+
+    volumes:
+      - /mnt/storage/projects/vk-weather-bot/data:/app/data
+      - /mnt/storage/projects/vk-weather-bot/logs:/app/logs
