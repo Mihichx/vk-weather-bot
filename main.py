@@ -15,6 +15,10 @@ from vk_api.keyboard import VkKeyboard, VkKeyboardColor
 from src.api.api_yandex import get_weather
 from src.schedule import TZ, get_upcoming_offline_lesson
 
+# Настройка логирования: все сообщения пишутся в logs/bot.log.
+# rotation — файл разбивается на части по 10 МБ,
+# retention — старые логи хранятся 7 дней, потом удаляются,
+# compression — старые части сжимаются в zip, чтобы не занимать много места
 logger.add(
     "logs/bot.log",
     rotation="10 MB",
@@ -23,12 +27,16 @@ logger.add(
     level="INFO",
 )
 
+# Читаем переменные окружения из файла .env (токен и ID сообщества).
 load_dotenv()
 token = os.getenv("VK_TOKEN")
 group_id_str = os.getenv("GROUP_ID")
 if not token or not group_id_str:
     raise ValueError("Не заданы VK_TOKEN или GROUP_ID в файле .env")
 
+# Создаём подключение к VK API от имени сообщества
+# Long Poll — механизм, при котором бот сам запрашивает новые сообщения
+# у сервера ВК (wait=5 — ждать по 5 секунд между запросами)
 group_id = int(group_id_str)
 bot = vk_api.VkApi(token=token)
 longpoll = VkBotLongPoll(bot, group_id, wait=5)
@@ -37,14 +45,23 @@ NOTIFIED_FILE = Path("data/notified_lessons.json")
 
 
 def get_main_keyboard() -> str:
-    """Кнопка погоды"""
+    """Создаёт клавиатуру, которая показывается под сообщением бота.
+
+    one_time=False — клавиатура остаётся видимой после нажатия,
+    чтобы пользователь мог нажать «Погода» ещё раз.
+    Возвращает JSON-строку с описанием кнопок для VK API.
+    """
     keyboard = VkKeyboard(one_time=False)
     keyboard.add_button("Погода", color=VkKeyboardColor.PRIMARY)
     return keyboard.get_keyboard()
 
 
 def send_message(user_id: int, text: str) -> None:
-    """Отправка сообщения"""
+    """Отправляет сообщение пользователю через VK API.
+
+    random_id — случайное число, которое ВК использует,
+    чтобы не отправить одно и то же сообщение дважды при сбоях.
+    """
     message = {
         "user_id": user_id,
         "message": text,
@@ -55,7 +72,12 @@ def send_message(user_id: int, text: str) -> None:
 
 
 def save_subscriber(user_id: int) -> None:
-    """Сохранения id пользователя"""
+    """Запоминает пользователя как подписчика на рассылку.
+
+    Вызывается при каждом сообщении от пользователя. Если его id ещё нет
+    в файле data/subscribers.json — добавляем туда и сохраняем файл.
+    Так бот знает, кому слать уведомления перед парами.
+    """
     SUBSCRIBERS_FILE.parent.mkdir(parents=True, exist_ok=True)
     users = set()
     if SUBSCRIBERS_FILE.exists():
@@ -69,11 +91,22 @@ def save_subscriber(user_id: int) -> None:
 
 
 def schedule_weather_worker() -> None:
-    """Фоновый поток: проверяет расписание каждые 30 секунд."""
+    """Фоновый поток: проверяет расписание каждые 30 секунд.
+
+    Работает параллельно с основным циклом бота (в отдельном потоке),
+    поэтому уведомления уходят даже тогда, когда никто не пишет боту.
+    Логика:
+    1. Спрашиваем у schedule.py: есть ли пара, до которой остался ровно час
+    2. Если да — проверяем, не отправляли ли мы уже уведомление по этой паре
+       (иначе при каждом цикле в 30 секунд users получали бы одно и то же).
+    3. Получаем погоду и рассылаем её всем подписчикам.
+    """
     while True:
         try:
             lesson = get_upcoming_offline_lesson()
             if lesson and SUBSCRIBERS_FILE.exists():
+                # Уникальный ключ пары: дата + время начала.
+                # По нему понимаем, отправляли ли уже уведомление по этой паре
                 today_str = datetime.now(TZ).strftime("%Y-%m-%d")
                 lesson_uid = f"{today_str}_{lesson['start']}"
 
@@ -93,6 +126,7 @@ def schedule_weather_worker() -> None:
                         f"🌤 {weather_text}"
                     )
 
+                    # Читаем список подписчиков и рассылаем каждому
                     users = json.loads(SUBSCRIBERS_FILE.read_text(encoding="utf-8"))
                     for uid in users:
                         send_message(uid, msg)
@@ -112,12 +146,17 @@ def schedule_weather_worker() -> None:
         time.sleep(30)
 
 
-# Запускаем фоновый поток перед основным циклом longpoll
-threading.Thread(target=schedule_weather_worker, daemon=True).start()
+# Запускаем планировщик в отдельном потоке до основного цикла.
+# daemon=True — поток завершится автоматически, когда остановится программа
+treading = threading.Thread(target=schedule_weather_worker, daemon=True)
+treading.start()
 
 
 logger.info("Бот успешно запущен")
 
+# Основной цикл: бесконечно слушаем новые сообщения от пользователей.
+# try/except вокруг всего — если соединение с ВК оборвалось,
+# логируем ошибку и через 5 секунд пробуем подключиться снова
 try:
     while True:
         try:
@@ -130,6 +169,8 @@ try:
                     if not message:
                         continue
 
+                    # Приводим текст к нижнему регистру и убираем пробелы,
+                    # чтобы «Погода», «погода» и « ПОГОДА » работали одинаково
                     message_text = message["text"].strip().lower()
                     user_id = message["from_id"]
                     save_subscriber(user_id)
@@ -150,5 +191,6 @@ try:
             )
             time.sleep(5)
 
+# Ctrl+C в терминале — корректно завершаем работу и пишем это в лог
 except KeyboardInterrupt:
     logger.info("Бот остановлен")

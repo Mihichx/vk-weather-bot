@@ -8,6 +8,8 @@ import requests
 from bs4 import BeautifulSoup
 from loguru import logger
 
+# Часовой пояс Ижевска — расписание и время пар считаются по нему,
+# а не по времени компьютера (на случай, если оно сбито)
 TZ = pytz.timezone("Europe/Samara")
 SCHEDULE_URL = (
     "https://timeo.mveu.ru/schedule/table?group=%D0%94%D0%98%D0%A1-243/21%D0%91"
@@ -16,11 +18,20 @@ CACHE_FILE = Path("data/schedule_cache.json")
 
 
 def _fetch_today_lessons() -> list[dict[str, str]]:
-    """Возвращает список очных пар на сегодня (с кэшированием на 6 часов)."""
+    """Возвращает список очных пар на сегодня (с кэшированием на 6 часов).
+
+    Работает в два шага:
+    1. Сначала смотрим в кэш-файл data/schedule_cache.json —
+       если он за сегодня и свежий (меньше 6 часов), берём оттуда.
+    2. Иначе скачиваем страницу расписания с сайта МВЕК,
+       разбираем HTML-таблицу через BeautifulSoup и сохраняем результат в кэш.
+
+    Кэш нужен, чтобы не скачивать страницу при каждой проверке (раза 30 секунд).
+    """
     now = datetime.now(TZ)
     today_str = now.strftime("%d.%m.%Y")
 
-    # Проверяем кэш
+    # Шаг 1: проверяем, нет ли свежего кэша за сегодня
     if CACHE_FILE.exists():
         try:
             cached = json.loads(CACHE_FILE.read_text(encoding="utf-8"))
@@ -32,7 +43,8 @@ def _fetch_today_lessons() -> list[dict[str, str]]:
         except (ValueError, json.JSONDecodeError, OSError):
             logger.warning("Кэш расписания поврежден, обновляем...")
 
-    # Парсим текущую неделю с сайта МВЕК
+    # Шаг 2: скачиваем расписание и парсим таблицу.
+    # User-Agent притворяется браузером — некоторые сайты блокируют запросы без него
     headers = {"User-Agent": "Mozilla/5.0"}
     lessons: list[dict[str, str]] = []
     year = now.year
@@ -51,6 +63,9 @@ def _fetch_today_lessons() -> list[dict[str, str]]:
             if not cells or len(cells) < 4:
                 continue
 
+            # В таблице МВЕК дата дня записана в первой ячейке, объединённой
+            # через rowspan на все строки этого дня. Когда натыкаемся на такую
+            # ячейку — запоминаем дату, чтобы потом отфильтровать только сегодняшние пары
             if cells[0].has_attr("rowspan"):
                 match = re.search(r"(\d{2}\.\d{2})", cells[0].get_text(strip=True))
                 if match:
@@ -69,7 +84,9 @@ def _fetch_today_lessons() -> list[dict[str, str]]:
             if not time_text or not subject or len(subject) < 3 or "-" not in time_text:
                 continue
 
-            # Проверяем, что пара очная (как в вашем mveu-calendar)
+            # Определяем, очная ли пара:
+            # в аудитории обычно есть номер (цифры), либо это спортзал.
+            # Пары с «начальным» в названии и онлайн-формата не учитываем
             room_l = room.lower()
             subj_l = subject.lower()
             is_offline = any(char.isdigit() for char in room) or "спортзал" in room_l
@@ -108,7 +125,12 @@ def _fetch_today_lessons() -> list[dict[str, str]]:
 
 
 def get_upcoming_offline_lesson() -> dict[str, str] | None:
-    """Возвращает очную пару, до которой остался ровно 1 час (с учетом перерывов > 40 мин)."""
+    """Возвращает очную пару, до которой остался ровно 1 час.
+
+    Вызывается фоновым потоком из main.py каждые 30 секунд.
+    Окно в одну минуту (59–60 минут) гарантирует, что уведомление
+    отправится только один раз, даже при таком частом опросе.
+    """
     now = datetime.now(TZ)
     today_str = now.strftime("%d.%m.%Y")
     lessons = _fetch_today_lessons()
@@ -128,7 +150,9 @@ def get_upcoming_offline_lesson() -> dict[str, str] | None:
             datetime.strptime(f"{today_str} {lesson['end']}", "%d.%m.%Y %H:%M")
         )
 
-        # Проверяем, был ли перерыв больше 40 минут (чтобы не слать уведомление перед второй парой подряд)
+        # Если пары идут подряд (перерыв меньше 40 минут), уведомление нужно
+        # слать только перед первой из них — иначе пользователь получил бы
+        # два сообщения почти одновременно
         has_break = last_end_dt is None or (start_dt - last_end_dt) > timedelta(
             minutes=40
         )
@@ -145,6 +169,9 @@ def get_upcoming_offline_lesson() -> dict[str, str] | None:
     return None
 
 
+# Этот блок выполняется только при запуске файла напрямую
+# (python src/schedule.py), а не при импорте в main.py.
+# Нужен для быстрой проверки парсинга расписания без запуска бота
 if __name__ == "__main__":
     print("--- Тест парсинга расписания на сегодня ---")
     today_lessons = _fetch_today_lessons()
