@@ -1,6 +1,5 @@
 services:
   bot:
-    build: /mnt/storage/projects/vk-weather-bot
     image: vk-weather-bot:latest
     container_name: vk-weather-bot
     restart: unless-stopped
