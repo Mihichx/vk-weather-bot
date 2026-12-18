@@ -13,6 +13,7 @@ from vk_api.bot_longpoll import VkBotEventType, VkBotLongPoll
 from vk_api.keyboard import VkKeyboard, VkKeyboardColor
 
 from src.api.api_yandex import get_weather
+from src.crud import add_stat, delete_stat, get_all_stats, get_stat_by_day, update_stat
 from src.schedule import TZ, get_upcoming_offline_lesson
 
 # Настройка логирования: все сообщения пишутся в logs/bot.log.
@@ -45,28 +46,83 @@ NOTIFIED_FILE = Path("data/notified_lessons.json")
 
 
 def get_main_keyboard() -> str:
-    """Создаёт клавиатуру, которая показывается под сообщением бота.
+    """Создаёт основную клавиатуру, которая закреплена внизу экрана.
 
     one_time=False — клавиатура остаётся видимой после нажатия,
-    чтобы пользователь мог нажать «Погода» ещё раз.
+    чтобы пользователь мог нажать «Погода» или любую другую кнопку ещё раз.
     Возвращает JSON-строку с описанием кнопок для VK API.
     """
     keyboard = VkKeyboard(one_time=False)
-    keyboard.add_button("Погода", color=VkKeyboardColor.PRIMARY)
+
+    keyboard.add_button("Погода", color=VkKeyboardColor.PRIMARY)  # Отобразить погоду
+    keyboard.add_line()  # Перенос на новую строку
+
+    keyboard.add_button(
+        "Добавить", color=VkKeyboardColor.POSITIVE
+    )  # Добавить статистику
+    keyboard.add_line()  # Перенос на новую строку
+
+    keyboard.add_button(
+        "За день", color=VkKeyboardColor.SECONDARY
+    )  # Прочитать статистику за сегодня
+    keyboard.add_button(
+        "За всё время", color=VkKeyboardColor.SECONDARY
+    )  # Прочитать всю статистику
+    keyboard.add_line()  # Перенос на новую строку
+
+    keyboard.add_button(
+        "Изменить", color=VkKeyboardColor.PRIMARY
+    )  # Изменить статистику
+    keyboard.add_button("Удалить", color=VkKeyboardColor.NEGATIVE)  # Удалить статистику
+
     return keyboard.get_keyboard()
 
 
-def send_message(user_id: int, text: str) -> None:
+def get_weather_inline() -> str:
+    """Создаёт inline-клавиатуру под сообщением с текущей погодой.
+
+    Позволяет сразу сохранить полученный прогноз в статистику за сегодня.
+    Возвращает JSON-строку с описанием кнопок для VK API.
+    """
+    keyboard = VkKeyboard(inline=True)
+
+    keyboard.add_button(
+        "Добавить", color=VkKeyboardColor.POSITIVE
+    )  # Быстро сохранить погоду
+
+    return keyboard.get_keyboard()
+
+
+def get_stat_inline() -> str:
+    """Создаёт inline-клавиатуру под сообщением со статистикой за день.
+
+    Позволяет сразу обновить или удалить запись за текущий день.
+    Возвращает JSON-строку с описанием кнопок для VK API.
+    """
+    keyboard = VkKeyboard(inline=True)
+
+    keyboard.add_button(
+        "Изменить", color=VkKeyboardColor.PRIMARY
+    )  # Обновить запись за день
+    keyboard.add_button(
+        "Удалить", color=VkKeyboardColor.NEGATIVE
+    )  # Удалить запись за день
+
+    return keyboard.get_keyboard()
+
+
+def send_message(user_id: int, text: str, keyboard: str | None = None) -> None:
     """Отправляет сообщение пользователю через VK API.
 
     random_id — случайное число, которое ВК использует,
     чтобы не отправить одно и то же сообщение дважды при сбоях.
+    keyboard — JSON-строка клавиатуры. Если не передана, отправляется основная клавиатура.
     """
     message = {
         "user_id": user_id,
         "message": text,
         "random_id": random.randint(1, 10**9),
-        "keyboard": get_main_keyboard(),
+        "keyboard": keyboard or get_main_keyboard(),
     }
     bot.method("messages.send", message)
 
@@ -177,12 +233,57 @@ try:
 
                     if message_text == "погода":
                         weather = get_weather()
-                        send_message(user_id, weather)
+                        send_message(user_id, weather, keyboard=get_weather_inline())
                         logger.info(
                             f"Отправлена погода пользователю {user_id}: {weather}"
                         )
+                    elif message_text == "добавить":
+                        weather = get_weather()
+                        add_stat(user_id, weather)
+                        send_message(user_id, "Погода за сегодня добавлена")
+                        logger.info(f"Погода добавлена {user_id}: {weather}")
+                    elif message_text == "за день":
+                        stat = get_stat_by_day(user_id)
+                        if stat:
+                            send_message(
+                                user_id,
+                                f"Сохранённая погода за сегодня: {stat}",
+                                keyboard=get_stat_inline(),
+                            )
+                        else:
+                            send_message(
+                                user_id,
+                                "За сегодня записей ещё нет.",
+                                keyboard=get_weather_inline(),
+                            )
+                        logger.info(f"Погода за день {user_id}: {stat}")
+                    elif message_text == "за всё время":
+                        rows = get_all_stats(user_id)
+                        if rows:
+                            history = "\n".join(
+                                [f"📅 {day}: {score}" for day, score in rows]
+                            )
+                            send_message(
+                                user_id, f"Сохранённая погода по дням:\n{history}"
+                            )
+                        else:
+                            send_message(user_id, "Записей о погоде пока нет.")
+                        logger.info(f"Вся погода {user_id}: {rows}")
+                    elif message_text == "изменить":
+                        weather = get_weather()
+                        update_stat(user_id, weather)
+                        send_message(user_id, "Погода за сегодня обновлена")
+                        logger.info(f"Погода обновлена {user_id}: {weather}")
+                    elif message_text == "удалить":
+                        delete_stat(user_id)
+                        send_message(user_id, "Погода за сегодня удалена")
+                        logger.info(f"Погода удалена {user_id}")
                     else:
-                        send_message(user_id, "Введите 'Погода'")
+                        send_message(
+                            user_id,
+                            "Используйте кнопки меню или введите 'Погода'",
+                            keyboard=get_main_keyboard(),
+                        )
                         logger.info(f"Неизвестная команда от {user_id}: {message_text}")
 
         except Exception:  # noqa: BLE001
