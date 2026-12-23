@@ -6,6 +6,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
+import requests
 import vk_api
 from dotenv import load_dotenv
 from loguru import logger
@@ -26,6 +27,8 @@ logger.add(
     retention="7 days",
     compression="zip",
     level="INFO",
+    diagnose=False,  # не подставлять значения переменных в traceback
+    backtrace=False,
 )
 
 # Читаем переменные окружения из файла .env (токен и ID сообщества).
@@ -286,9 +289,17 @@ try:
                         )
                         logger.info(f"Неизвестная команда от {user_id}: {message_text}")
 
+        except requests.exceptions.RequestException as e:
+            # Обрывы связи с ВК (в т.ч. ReadTimeout от lp.vk.ru) — рутинная
+            # ситуация, пишем коротко без полного traceback
+            logger.warning(
+                f"Обрыв соединения с VK LongPoll ({e.__class__.__name__}), "
+                "перезапуск через 5 секунд..."
+            )
+            time.sleep(5)
         except Exception:  # noqa: BLE001
             logger.exception(
-                "Сбой соединения с VK LongPoll, перезапуск через 5 секунд..."
+                "Неизвестная ошибка в цикле бота, перезапуск через 5 секунд..."
             )
             time.sleep(5)
 
